@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+#/ Usage: tdd [options] [packages...] [-- go test flags...]
+#/
+#/   Run Go tests with gotestsum, then watch for .go file changes and re-run
+#/   them. Packages default to ./... and are used both as the directories to
+#/   watch and the packages tested on every run. Anything after -- is passed
+#/   straight through to `go test`.
+#/
+#/   Pass/fail status is shown in a colored separator after each run and as
+#/   a status dot on the iTerm2 tab (iTerm2 3.7+).
+#/
+#/   While watching, gotestsum also responds to these keys:
+#/     r  re-run the last tests       a  run all tests (./...)
+#/     u  re-run with -update         d  debug failures with delve
+#/     l  rescan for new directories
+#/
+#/   OPTIONS
+#/     -h, --help         Show this help message
+#/     -v, --verbose      Print script debug info
+#/
+#/   EXAMPLE:
+#/     tdd
+#/     tdd ./internal/...
+#/     tdd ./pkg/foo ./pkg/bar -- -run TestParse -race
+#/     tdd --help
+#/
+#------------------------------------------------------------------------------
+set -o errexit
+set -o nounset
+if [ "${TRACE:-0}" -eq "1" ]; then
+  set -o xtrace
+fi
+
+# Flexoki colors
+COLOR_GREEN="#879A39"
+COLOR_YELLOW="#D0A215"
+COLOR_RED="#D14D41"
+
+# gotestsum gives up watching after an hour with no file changes
+IDLE_TIMEOUT=3600
+
+usage() {
+  grep "^#/" "$0" | cut -c 4-
+}
+
+parse_params() {
+  packages=()
+  go_flags=()
+
+  while :; do
+    case "${1:-}" in
+    -h | --help ) usage && exit ;;
+    -v | --verbose ) set -o xtrace ;;
+    --post-run ) post_run && exit ;;
+    -- ) shift && go_flags=("$@") && break ;;
+    -?* ) echo "Unknown option: $1" >&2 && usage >&2 && exit 1 ;;
+    '' ) break ;;
+    * ) packages+=("$1") ;;
+    esac
+    shift
+  done
+
+  if [ ${#packages[@]} -eq 0 ]; then
+    packages=("./...")
+  fi
+}
+
+# iTerm2 3.7 added control sequences for a status dot indicator in the tabs
+set_tab_status() {
+  local indicator="$1"
+  local label="$2"
+  printf "\033]21337;indicator=%s;status=%s;status-color=%s\007" "$indicator" "$label" "$indicator"
+}
+
+clear_tab_status() {
+  printf "\033]21337;indicator=;status=;status-color=\007"
+}
+
+separator() {
+  local color="$1"
+  printf "\033[3%sm%s\033[0m\n" "$color" "================================================================================"
+}
+
+# Called by gotestsum after every run via --post-run-command. It must always
+# exit 0, otherwise gotestsum stops watching.
+post_run() {
+  printf "\033[35m%s\033[0m tests: %s failed: %s errors: %s skipped: %s (%s)\n" \
+    "$(date)" "${TESTS_TOTAL:-0}" "${TESTS_FAILED:-0}" "${TESTS_ERRORS:-0}" \
+    "${TESTS_SKIPPED:-0}" "${GOTESTSUM_ELAPSED:-?}"
+
+  if [ "${TESTS_FAILED:-0}" -eq 0 ] && [ "${TESTS_ERRORS:-0}" -eq 0 ]; then
+    separator 2
+    set_tab_status "$COLOR_GREEN" "passing"
+  else
+    separator 1
+    set_tab_status "$COLOR_RED" "failing"
+  fi
+  return 0
+}
+
+tdd() {
+  local script
+  script="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+
+  local gotestsum_args=(
+    --format-hide-empty-pkg
+    --hide-summary=skipped
+    --post-run-command "'${script}' --post-run"
+    --packages "${packages[*]}"
+  )
+
+  echo "tdd with .go files: ${packages[*]} ${go_flags[*]:-}"
+  trap clear_tab_status EXIT
+
+  printf "\033[2J\033[3J\033[1;1H"
+  set_tab_status "$COLOR_YELLOW" "running"
+  gotestsum "${gotestsum_args[@]}" -- ${go_flags[@]+"${go_flags[@]}"} || true
+
+  while :; do
+    local started=$SECONDS
+    local status=0
+    gotestsum --watch --watch-clear "${gotestsum_args[@]}" \
+      -- ${go_flags[@]+"${go_flags[@]}"} || status=$?
+
+    # Restart only after gotestsum's idle timeout; any other exit is final
+    if [ "$status" -ne 1 ] || [ $((SECONDS - started)) -lt "$IDLE_TIMEOUT" ]; then
+      return "$status"
+    fi
+  done
+}
+
+parse_params "$@"
+tdd
+
+#
+# Ideas in this template taken from these source
+# - https://sharats.me/posts/shell-script-best-practices/
+# - https://betterdev.blog/minimal-safe-bash-script-template/
+#
