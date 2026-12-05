@@ -21,6 +21,14 @@
         "type": "local",
         "command": ["npx", "-y", "chrome-devtools-mcp@latest", "--no-usage-statistics"]
 {{- if .isHome }}
+      },
+      "unifi-network": {
+        "type": "local",
+        "command": ["uvx", "--python", "3.13", "unifi-network-mcp@0.53.2"],
+        "cwd": "~",
+        "environment": {
+          "UNIFI_SETTINGS_FILE": "{{ .chezmoi.homeDir }}/.config/unifi-mcp/network.env"
+        }
       }
 {{- else }}
       },
