@@ -10,4 +10,5 @@
 
 {{- if not .isHome }}
 .config/bash/eoi.bash
+.config/unifi-mcp
 {{- end }}
